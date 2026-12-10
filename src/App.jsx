@@ -1,744 +1,546 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useMemo } from "react";
 import { db } from "./firebase";
+import { collection, doc, onSnapshot } from "firebase/firestore";
 import {
-  doc,
-  onSnapshot,
-  updateDoc,
-} from "firebase/firestore";
+  ETC_ID,
+  ISSUE_REASONS,
+  GUIDE_HEADINGS,
+  DEFAULT_VOLUNTEER_GUIDE,
+  buildingLabel,
+  getActiveRooms,
+  getMealCounts,
+  getProgress,
+  getRoomMealCount,
+  hasRoomHighlight,
+  updateRoom,
+  saveBuildingField,
+} from "./shared";
 
-const DEFAULT_VOLUNTEER_GUIDE = `기본 사용 방법
-오늘 배달할 동을 눌러 주세요.
-주소와 도시락 수량을 확인한 뒤 배달해 주세요.
-배달을 마치면 완료 표시를 눌러 주세요.
-배달 중 문제가 있으면 경고 표시를 눌러 주세요.
-잘못 눌렀거나 수정이 필요하면 관리자에게 알려 주세요.
+const SIZE_KEY = "dosirak-font-size";
 
-버튼 안내
-□ 네모 박스: 배달 완료시 눌러 주세요. 체크 표시가 됩니다.
-⚠️ 노란색 경고: 배달 중 문제가 생겼을 때 눌러 주세요.
-📝 메모: 문제 내용은 동별 메모창에 남겨 주세요. 담당자가 즉시 확인할 수 있습니다.`;
+function readSavedSize() {
+  try {
+    const saved = localStorage.getItem(SIZE_KEY);
+    return ["1", "2", "3"].includes(saved) ? saved : "1";
+  } catch {
+    return "1";
+  }
+}
+
+function useFirestoreDoc(path, fallback) {
+  const [value, setValue] = useState(fallback);
+
+  useEffect(() => {
+    const unsubscribe = onSnapshot(doc(db, ...path), (snap) => {
+      setValue(snap.exists() ? snap.data() : fallback);
+    });
+    return () => unsubscribe();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [path.join("/")]);
+
+  return value;
+}
+
+function Toast({ toast }) {
+  if (!toast) return null;
+  return (
+    <div className={`toast ${toast.type || ""}`} role="status">
+      <span>{toast.message}</span>
+    </div>
+  );
+}
 
 function App() {
-  const [firebaseData, setFirebaseData] = useState({});
-  const [selectedBuilding, setSelectedBuilding] = useState(null);
-  const [globalNotice, setGlobalNotice] = useState("");
-  const [volunteerGuide, setVolunteerGuide] = useState(DEFAULT_VOLUNTEER_GUIDE);
-  const [buildings, setBuildings] = useState([]);
-  const [hiddenBuildings, setHiddenBuildings] = useState([]);
-  const [deliveryMemo, setDeliveryMemo] = useState("");
-  const [memoSaveStatus, setMemoSaveStatus] = useState("");
+  const [buildingDocs, setBuildingDocs] = useState({});
+  const [loaded, setLoaded] = useState(false);
+  const [selectedId, setSelectedId] = useState(null);
   const [isGuideOpen, setIsGuideOpen] = useState(false);
-  const memoSaveTimer = useRef(null);
+  const [size, setSize] = useState(readSavedSize);
+  const [toast, setToast] = useState(null);
+  const toastTimer = useRef(null);
 
+  const noticeDoc = useFirestoreDoc(["notice", "all"], {});
+  const guideDoc = useFirestoreDoc(["settings", "volunteerGuide"], {});
+  const listDoc = useFirestoreDoc(["settings", "buildings"], {});
+  const hiddenDoc = useFirestoreDoc(["settings", "buildingHidden"], {});
 
+  const globalNotice = (noticeDoc.message || "").trim();
+  const guide = guideDoc.content || DEFAULT_VOLUNTEER_GUIDE;
 
   useEffect(() => {
-    const unsubscribe = onSnapshot(
-      doc(db, "notice", "all"),
-      (docSnap) => {
-        if (docSnap.exists()) {
-          setGlobalNotice(docSnap.data().message);
-        }
-      }
-    );
-
-    return () => unsubscribe();
-  }, []);
-  useEffect(() => {
-    const unsubscribe = onSnapshot(
-      doc(db, "settings", "volunteerGuide"),
-      (docSnap) => {
-        if (docSnap.exists()) {
-          setVolunteerGuide(
-            docSnap.data().content || DEFAULT_VOLUNTEER_GUIDE
-          );
-        } else {
-          setVolunteerGuide(DEFAULT_VOLUNTEER_GUIDE);
-        }
-      }
-    );
-
-    return () => unsubscribe();
-  }, []);
-  useEffect(() => {
-
-    const unsubscribeList = [];
-
-    buildings.forEach((building) => {
-
-      const buildingId =
-        building.replace("동", "");
-
-      const unsubscribe = onSnapshot(
-        doc(db, "buildings", buildingId),
-        (docSnap) => {
-
-          if (docSnap.exists()) {
-
-            setFirebaseData((prev) => ({
-              ...prev,
-              [`${buildingId}동`]:
-                docSnap.data(),
-            }));
-          }
-        }
-      );
-
-      unsubscribeList.push(unsubscribe);
+    const unsubscribe = onSnapshot(collection(db, "buildings"), (snap) => {
+      const next = {};
+      snap.forEach((d) => {
+        next[d.id] = d.data();
+      });
+      setBuildingDocs(next);
+      setLoaded(true);
     });
-
-    return () => {
-      unsubscribeList.forEach(
-        (fn) => fn()
-      );
-    };
-
-  }, [buildings]);
-
-  useEffect(() => {
-
-    const unsubscribe = onSnapshot(
-      doc(db, "settings", "buildings"),
-      (docSnap) => {
-
-        if (docSnap.exists()) {
-
-          setBuildings(
-            (docSnap.data().list || []).map(
-              (b) => `${b}동`
-            )
-          );
-        }
-      }
-    );
-
     return () => unsubscribe();
-
   }, []);
 
+  // 글자 크기
   useEffect(() => {
-
-    const unsubscribe = onSnapshot(
-      doc(db, "settings", "buildingHidden"),
-      (docSnap) => {
-
-        if (docSnap.exists()) {
-
-          setHiddenBuildings(
-            docSnap.data().hidden || []
-          );
-        }
-      }
-    );
-
-    return () => unsubscribe();
-
-  }, []);
-
-
-  useEffect(() => {
-
-    window.history.replaceState(
-      { home: true },
-      ""
-    );
-
-    const handlePopState = () => {
-
-
-
-      setSelectedBuilding(null);
-    };
-
-    window.addEventListener(
-      "popstate",
-      handlePopState
-    );
-
-    return () => {
-      window.removeEventListener(
-        "popstate",
-        handlePopState
-      );
-    };
-
-  }, []);
-
-  function normalizeRoom(room) {
-    return {
-      checked: false,
-      ...room,
-      mealCount: getRoomMealCount(room),
-      paused: room.paused === true,
-    };
-  }
-
-  function getRoomMealCount(room) {
-    return Number(room?.mealCount) === 2 ? 2 : 1;
-  }
-
-  function getActiveRooms(rooms) {
-    return (rooms || []).filter((room) => !room.paused);
-  }
-
-  function getMealCountsFromRooms(rooms) {
-    return getActiveRooms(rooms)
-      .reduce(
-        (counts, room) => {
-          const mealCount = getRoomMealCount(room);
-
-          return {
-            lunch: counts.lunch + mealCount,
-            soup:
-              counts.soup +
-              (room.soupExcluded ? 0 : mealCount),
-            lohas:
-              counts.lohas +
-              (room.lohasExcluded ? 0 : mealCount),
-          };
-        },
-        {
-          lunch: 0,
-          soup: 0,
-          lohas: 0,
-        }
-      );
-  }
-
-  function hasRoomHighlight(item) {
-    return Boolean(
-      getRoomMealCount(item) > 1 ||
-      item.soupExcluded ||
-      item.lohasExcluded ||
-      item.specialRequest ||
-      item.memo
-    );
-  }
-
-  const selectedData = firebaseData[selectedBuilding] || {};
-  const allRooms = [...(selectedData.rooms || [])]
-    .map(normalizeRoom)
-    .sort(
-      (a, b) =>
-        parseInt(a.room) - parseInt(b.room)
-    );
-  const mealCounts = getMealCountsFromRooms(allRooms);
-  const currentData = {
-    lunch: mealCounts.lunch,
-    soup: mealCounts.soup,
-    lohas: mealCounts.lohas,
-    list: getActiveRooms(allRooms),
-    allRooms,
-    notice: selectedData.notice || "",
-    deliveryMemo: selectedData.deliveryMemo || "",
-  };
-  const checkedMealCount = currentData.list.reduce(
-    (sum, room) =>
-      room.checked ? sum + getRoomMealCount(room) : sum,
-    0
-  );
-  const totalMealCount = currentData.lunch;
-  useEffect(() => {
-    setDeliveryMemo(currentData.deliveryMemo);
-  }, [selectedBuilding, currentData.deliveryMemo]);
-
-  useEffect(() => {
-    return () => {
-      if (memoSaveTimer.current) {
-        clearTimeout(memoSaveTimer.current);
-      }
-    };
-  }, []);
-
-  async function toggleIssue(item) {
-
-    const buildingNumber =
-      selectedBuilding.replace("동", "");
-
-    const rooms =
-      currentData.allRooms.map((room) =>
-        room.id === item.id
-          ? {
-            ...room,
-            issue: !room.issue,
-          }
-          : room
-      );
-
-    await updateDoc(
-      doc(db, "buildings", buildingNumber),
-      { rooms }
-    );
-  }
-
-  async function toggleCheck(item) {
-
-    const buildingNumber =
-      selectedBuilding.replace("동", "");
-
-    const rooms =
-      currentData.allRooms.map((room) =>
-        room.id === item.id
-          ? {
-            ...room,
-            checked: !room.checked,
-          }
-          : room
-      );
-
-    await updateDoc(
-      doc(db, "buildings", buildingNumber),
-      { rooms }
-    );
-  }
-
-  function handleDeliveryMemoChange(value) {
-    setDeliveryMemo(value);
-    setMemoSaveStatus("저장 중...");
-
-    if (memoSaveTimer.current) {
-      clearTimeout(memoSaveTimer.current);
+    document.documentElement.dataset.size = size;
+    try {
+      localStorage.setItem(SIZE_KEY, size);
+    } catch {
+      // 저장 실패해도 화면은 그대로 동작
     }
+    return () => {
+      delete document.documentElement.dataset.size;
+    };
+  }, [size]);
 
-    memoSaveTimer.current = setTimeout(async () => {
-      try {
-        const buildingNumber =
-          selectedBuilding.replace("동", "");
+  // 휴대폰 뒤로가기 버튼 → 동 목록으로
+  useEffect(() => {
+    window.history.replaceState({ home: true }, "");
+    const onPop = () => setSelectedId(null);
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
 
-        await updateDoc(
-          doc(db, "buildings", buildingNumber),
-          { deliveryMemo: value }
-        );
+  useEffect(() => () => clearTimeout(toastTimer.current), []);
 
-        setMemoSaveStatus("자동 저장됨");
-      } catch (error) {
-        console.error(error);
-        setMemoSaveStatus("저장 실패");
-      }
-    }, 600);
+  function showToast(message, type = "") {
+    setToast({ message, type });
+    clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 3500);
   }
 
-  if (selectedBuilding) {
-    return (
-      <div
-        style={{
-          width: "min(440px, 100vw)",
-          maxWidth: "440px",
-          margin: "0 auto",
-          padding: "20px",
-          boxSizing: "border-box",
-        }}
-      >
+  const hidden = useMemo(() => hiddenDoc.hidden || [], [hiddenDoc]);
+
+  const visibleIds = useMemo(() => {
+    const ids = (listDoc.list || []).filter(
+      (id) => !hidden.includes(id) && id !== ETC_ID
+    );
+    const etc = buildingDocs[ETC_ID];
+    if (
+      etc &&
+      !hidden.includes(ETC_ID) &&
+      getActiveRooms(etc.rooms).length > 0
+    ) {
+      ids.push(ETC_ID);
+    }
+    return ids;
+  }, [listDoc, hidden, buildingDocs]);
+
+  function openBuilding(id) {
+    window.history.pushState({ building: id }, "");
+    setSelectedId(id);
+    window.scrollTo(0, 0);
+  }
+
+  const sizeControl = (
+    <div className="v-size" role="group" aria-label="글자 크기">
+      {[
+        ["1", "가"],
+        ["2", "가+"],
+        ["3", "가++"],
+      ].map(([value, label]) => (
         <button
-          onClick={() => {
-
-            window.history.back();
-
-          }}
-          style={{
-            marginBottom: "20px",
-          }}
+          key={value}
+          type="button"
+          aria-pressed={size === value}
+          aria-label={`글자 크기 ${label}`}
+          onClick={() => setSize(value)}
         >
-          ← 뒤로가기
+          {label}
         </button>
+      ))}
+    </div>
+  );
 
-        <h1>{selectedBuilding}</h1>
-        <div
-          style={{
-            border: "1px solid #666",
-            borderRadius: "10px",
-            boxSizing: "border-box",
-            width: "100%",
-            padding: "10px",
-            marginBottom: "20px",
-            overflowWrap: "anywhere",
-            whiteSpace: "pre-line",
-          }}
-        >
-          📢 동별 공지 : {currentData.notice}
-        </div>
-
-        <div
-          style={{
-            border: "1px solid gray",
-            borderRadius: "10px",
-            boxSizing: "border-box",
-            width: "100%",
-            padding: "18px",
-            position: "sticky",
-            top: 0,
-            zIndex: 5,
-            marginBottom: "20px",
-            backgroundColor: "#ffffff",
-            boxShadow: "0 4px 14px rgba(0, 0, 0, 0.08)",
-            fontSize: "18px",
-          }}
-        >
-          <div>🍱 도시락 : {currentData.lunch}개</div>
-          <div>🥣 국 : {currentData.soup}개</div>
-          <div>🌱 로하스밀 : {currentData.lohas}개</div>
-          <div>☑ 완료 : {checkedMealCount}/{totalMealCount}</div>
-        </div>
-
-        <div
-          style={{
-            border: "1px solid #7c8db5",
-            borderRadius: "10px",
-            boxSizing: "border-box",
-            width: "100%",
-            padding: "14px",
-            marginBottom: "20px",
-            backgroundColor: "#f7f9ff",
-          }}
-        >
-          <label
-            style={{
-              display: "block",
-              marginBottom: "8px",
-              fontWeight: "bold",
-            }}
-          >
-            배달 특이사항 메모
-          </label>
-          <textarea
-            value={deliveryMemo}
-            placeholder="배달 중 확인한 특이사항을 적어주세요."
-            onChange={(e) => handleDeliveryMemoChange(e.target.value)}
-            style={{
-              boxSizing: "border-box",
-              width: "100%",
-              minHeight: "90px",
-              padding: "10px",
-              border: "1px solid #b8c2d8",
-              borderRadius: "8px",
-              resize: "vertical",
-              fontSize: "16px",
-              lineHeight: 1.5,
-            }}
-          />
-          <div
-            style={{
-              minHeight: "20px",
-              marginTop: "6px",
-              color:
-                memoSaveStatus === "저장 실패"
-                  ? "#b00020"
-                  : "#526173",
-              fontSize: "13px",
-            }}
-          >
-            {memoSaveStatus}
-          </div>
-        </div>
-
-        {currentData.list.map((item) => (
-          <div
-            key={item.id}
-            onClick={() => toggleCheck(item)}
-            style={{
-              position: "relative",
-              width: "100%",
-              border:
-                item.issue
-                  ? "2px solid #ef4444"
-                  : hasRoomHighlight(item)
-                    ? "2px solid #f59e0b"
-                    : "1px solid #d1d5db",
-              borderRadius: "10px",
-              boxSizing: "border-box",
-              minHeight: "132px",
-              display: "flex",
-              flexDirection: "column",
-              padding: "18px",
-              marginBottom: "10px",
-              fontSize: "18px",
-              color:
-                item.checked
-                  ? "#f8fafc"
-                  : "#111827",
-              boxShadow:
-                item.issue
-                  ? "0 0 0 3px rgba(239, 68, 68, 0.14)"
-                  : hasRoomHighlight(item)
-                    ? "0 0 0 3px rgba(245, 158, 11, 0.14)"
-                    : "none",
-              cursor: "pointer",
-
-
-              backgroundColor:
-                item.checked
-                  ? "#374151"
-                  : item.issue
-                    ? "#fff1f2"
-                    : hasRoomHighlight(item)
-                    ? "#fffacd"
-                    : "#ffffff",
-
-              opacity:
-                item.checked
-                  ? 0.6
-                  : 1,
-            }}
-          >
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "10px",
-                cursor: "pointer",
-                minHeight: "32px",
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={item.checked}
-                onChange={() => toggleCheck(item)}
-                onClick={(e) => e.stopPropagation()}
-                style={{
-                  width: "22px",
-                  height: "22px",
-                  accentColor: "#2563eb",
-                  cursor: "pointer",
-                }}
-              />
-
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "10px",
-                }}
-              >
-                <h3
-                  style={{
-                    margin: 0,
-                    fontSize: "24px",
-                    textDecoration:
-                      item.checked
-                        ? "line-through"
-                        : "none",
-                  }}
-                >
-                  {item.room}
-                </h3>
-
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    toggleIssue(item);
-                  }}
-                  style={{
-                    position: "absolute",
-                    top: "10px",
-                    right: "10px",
-                    width: "32px",
-                    height: "32px",
-                    borderRadius: "6px",
-                    border: "1px solid gray",
-                    cursor: "pointer",
-                    backgroundColor:
-                      item.issue
-                        ? "#ff4444"
-                        : "#ffd54f",
-                  }}
-                >
-                  ⚠️
-                </button>
-
-
-              </div>
-            </div>
-
-            <div
-              style={{
-                marginTop: "10px",
-                fontSize: "18px",
-                minWidth: 0,
-                flex: "1 1 auto",
-                overflowWrap: "anywhere",
-                paddingRight: "4px",
-              }}
-            >
-
-              {item.issue && (
-                <div>
-                  🚨 관리자 확인 필요
-                </div>
-              )}
-
-              {item.soupExcluded && (
-                <div>🥣 국X</div>
-              )}
-
-              {item.lohasExcluded && (
-                <div>🌱 로하스밀X</div>
-              )}
-
-              {getRoomMealCount(item) > 1 && (
-                <div>🍱 {getRoomMealCount(item)}인분 제공</div>
-              )}
-
-              {item.specialRequest && (
-                <div>
-                  🍱 {item.specialRequest}
-                </div>
-              )}
-
-              {item.memo && (
-                <div
-                  style={{
-                    whiteSpace: "pre-wrap",
-                  }}
-                >
-                  📝 {item.memo}
-                </div>
-              )}
-
-            </div>
-          </div>
-        ))}
-
-      </div>
+  if (selectedId) {
+    return (
+      <>
+        <BuildingView
+          id={selectedId}
+          data={buildingDocs[selectedId]}
+          sizeControl={sizeControl}
+          onBack={() => window.history.back()}
+          showToast={showToast}
+        />
+        <Toast toast={toast} />
+      </>
     );
   }
 
   return (
+    <div className="v-page">
+      <div className="v-topbar">
+        <div className="v-org">고양시흰돌종합사회복지관</div>
+        {sizeControl}
+      </div>
+
+      <h1 className="v-title">🍱 도시락 배달 봉사</h1>
+
+      <button
+        type="button"
+        className="v-guide-toggle"
+        aria-expanded={isGuideOpen}
+        onClick={() => setIsGuideOpen((prev) => !prev)}
+      >
+        <span>📖 사용 방법 보기</span>
+        <span aria-hidden="true">{isGuideOpen ? "▲ 접기" : "▼ 펼치기"}</span>
+      </button>
+
+      {isGuideOpen && (
+        <div className="v-guide">
+          {guide.split("\n").map((line, index) =>
+            GUIDE_HEADINGS.includes(line.trim()) ? (
+              <div key={index} className="heading">
+                {line}
+              </div>
+            ) : (
+              <div key={index} style={{ minHeight: line ? undefined : 8 }}>
+                {line}
+              </div>
+            )
+          )}
+        </div>
+      )}
+
+      {globalNotice && (
+        <div className="v-notice">
+          <b>📢 오늘의 공지</b>
+          {globalNotice}
+        </div>
+      )}
+
+      <div className="v-section-title">배달할 동을 눌러 주세요</div>
+
+      {!loaded && <div className="v-empty">불러오는 중...</div>}
+
+      {visibleIds.map((id) => {
+        const progress = getProgress(buildingDocs[id]?.rooms);
+        const isDone = progress.total > 0 && progress.done >= progress.total;
+        const percent = progress.total
+          ? Math.round((progress.done / progress.total) * 100)
+          : 0;
+
+        return (
+          <button
+            key={id}
+            type="button"
+            className={`v-building ${isDone ? "done" : ""} ${
+              id === ETC_ID ? "etc" : ""
+            }`}
+            onClick={() => openBuilding(id)}
+          >
+            <span className="name">
+              {isDone && "✓ "}
+              {buildingLabel(id)}
+            </span>
+            <span className="count">
+              {isDone
+                ? "배달 완료"
+                : `${progress.done} / ${progress.total}개`}
+            </span>
+            <span className={`bar ${isDone ? "done" : ""}`}>
+              <span style={{ width: `${percent}%` }} />
+            </span>
+          </button>
+        );
+      })}
+
+      <Toast toast={toast} />
+    </div>
+  );
+}
+
+function BuildingView({ id, data, sizeControl, onBack, showToast }) {
+  const [pending, setPending] = useState({});
+  const [issueRoom, setIssueRoom] = useState(null);
+  const [memoDraft, setMemoDraft] = useState(null);
+  const [memoStatus, setMemoStatus] = useState("");
+  const memoTimer = useRef(null);
+
+  useEffect(() => () => clearTimeout(memoTimer.current), []);
+
+  const rooms = getActiveRooms(data?.rooms).map((room) =>
+    pending[room.id] ? { ...room, ...pending[room.id] } : room
+  );
+  const progress = getProgress(rooms);
+  const meals = getMealCounts(rooms);
+  const percent = progress.total
+    ? Math.round((progress.done / progress.total) * 100)
+    : 0;
+  const isDone = progress.total > 0 && progress.done >= progress.total;
+  const notice = (data?.notice || "").trim();
+  const serverMemo = data?.deliveryMemo || "";
+  const memoValue = memoDraft ?? serverMemo;
+
+  async function saveRoom(room, patch) {
+    setPending((prev) => ({
+      ...prev,
+      [room.id]: { ...prev[room.id], ...patch },
+    }));
+
+    try {
+      await updateRoom(id, room.id, patch);
+    } catch (error) {
+      console.error(error);
+      showToast(
+        "저장되지 않았어요. 인터넷 연결을 확인하고 다시 눌러 주세요.",
+        "error"
+      );
+    } finally {
+      setPending((prev) => {
+        const next = { ...prev };
+        delete next[room.id];
+        return next;
+      });
+    }
+  }
+
+  function toggleDone(room) {
+    saveRoom(room, { checked: !room.checked });
+    if (!room.checked) {
+      showToast(`✓ ${room.room} 배달 완료`);
+    }
+  }
+
+  function handleMemoChange(value) {
+    setMemoDraft(value);
+    setMemoStatus("저장 중...");
+    clearTimeout(memoTimer.current);
+
+    memoTimer.current = setTimeout(async () => {
+      try {
+        await saveBuildingField(id, { deliveryMemo: value });
+        setMemoStatus("✓ 자동 저장됨");
+        setMemoDraft((current) => (current === value ? null : current));
+      } catch (error) {
+        console.error(error);
+        setMemoStatus("저장 실패 - 인터넷 연결을 확인해 주세요");
+      }
+    }, 700);
+  }
+
+  return (
+    <div className="v-page">
+      <div className="v-sticky">
+        <div className="v-sticky-row">
+          <button type="button" className="v-back" onClick={onBack}>
+            ← 동 목록
+          </button>
+          <h1>{buildingLabel(id)}</h1>
+        </div>
+
+        <div className="v-progress-text">
+          <span>
+            {isDone ? "🎉 모두 배달했어요" : "배달 완료"}
+          </span>
+          <span>
+            <strong>{progress.done}</strong> / {progress.total}개
+          </span>
+        </div>
+        <div className={`bar ${isDone ? "done" : ""}`}>
+          <span style={{ width: `${percent}%` }} />
+        </div>
+        <div className="v-meals">
+          <span>🍱 도시락 {meals.lunch}</span>
+          <span>🥣 국 {meals.soup}</span>
+          <span>🌱 로하스밀 {meals.lohas}</span>
+        </div>
+      </div>
+
+      <div className="v-size-row">
+        <span>글자 크기</span>
+        {sizeControl}
+      </div>
+
+      {notice && (
+        <div className="v-notice">
+          <b>📢 {buildingLabel(id)} 공지</b>
+          {notice}
+        </div>
+      )}
+
+      {!data && <div className="v-empty">불러오는 중...</div>}
+      {data && rooms.length === 0 && (
+        <div className="v-empty">오늘 배달할 집이 없습니다.</div>
+      )}
+
+      {rooms.map((room) =>
+        room.checked ? (
+          <div key={room.id} className="v-room checked">
+            <div className="v-room-checked-row">
+              <span className="mark" aria-hidden="true">
+                ✓
+              </span>
+              <span className="label">
+                {room.room}
+                <small>
+                  배달 완료
+                  {getRoomMealCount(room) > 1 &&
+                    ` · ${getRoomMealCount(room)}개`}
+                  {room.issue && " · ⚠️ 문제 표시됨"}
+                </small>
+              </span>
+              <button
+                type="button"
+                className="v-undo-btn"
+                onClick={() => toggleDone(room)}
+              >
+                완료 취소
+              </button>
+            </div>
+          </div>
+        ) : (
+          <RoomCard
+            key={room.id}
+            room={room}
+            onDone={() => toggleDone(room)}
+            onIssue={() => setIssueRoom(room)}
+          />
+        )
+      )}
+
+      <div className="v-memo">
+        <label htmlFor="delivery-memo">📝 배달 특이사항 메모</label>
+        <p>담당자에게 전할 내용을 적어 주세요. 자동으로 저장됩니다.</p>
+        <textarea
+          id="delivery-memo"
+          value={memoValue}
+          placeholder="예: 1203호 문 앞에 두고 왔어요"
+          onChange={(e) => handleMemoChange(e.target.value)}
+        />
+        <div
+          className={`status ${memoStatus.startsWith("저장 실패") ? "error" : ""}`}
+        >
+          {memoStatus}
+        </div>
+      </div>
+
+      {issueRoom && (
+        <IssueSheet
+          room={rooms.find((r) => r.id === issueRoom.id) || issueRoom}
+          onClose={() => setIssueRoom(null)}
+          onSave={(patch) => {
+            const target =
+              rooms.find((r) => r.id === issueRoom.id) || issueRoom;
+            saveRoom(target, patch);
+            setIssueRoom(null);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function RoomCard({ room, onDone, onIssue }) {
+  const meal = getRoomMealCount(room);
+  const special = hasRoomHighlight(room);
+
+  return (
     <div
-      style={{
-        maxWidth: "400px",
-        margin: "0 auto",
-        padding: "20px",
+      className={`v-room ${room.issue ? "issue" : special ? "special" : ""}`}
+    >
+      <div className="v-room-name">{room.room}</div>
+
+      {(special || room.issue) && (
+        <div className="badges">
+          {meal > 1 && <span className="badge blue">🍱 {meal}개 (2인분)</span>}
+          {room.soupExcluded && <span className="badge">🥣 국 빼기</span>}
+          {room.lohasExcluded && (
+            <span className="badge">🌱 로하스밀 빼기</span>
+          )}
+          {room.specialRequest && (
+            <span className="badge purple">⭐ {room.specialRequest}</span>
+          )}
+        </div>
+      )}
+
+      {room.memo && <div className="v-room-memo">📝 {room.memo}</div>}
+
+      {room.issue && (
+        <div className="v-issue-info">
+          ⚠️ 문제: {room.issueReason || "확인 필요"}
+          {room.issueNote ? ` - ${room.issueNote}` : ""}
+        </div>
+      )}
+
+      <div className="v-actions">
+        <button type="button" className="v-done-btn" onClick={onDone}>
+          ✅ 배달 완료
+        </button>
+        <button type="button" className="v-issue-btn" onClick={onIssue}>
+          {room.issue ? "⚠️ 문제 수정" : "⚠️ 문제 있음"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function IssueSheet({ room, onClose, onSave }) {
+  const [reason, setReason] = useState(room.issueReason || "");
+  const [note, setNote] = useState(room.issueNote || "");
+
+  return (
+    <div
+      className="sheet-backdrop"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div
-        style={{
-          textAlign: "center",
-          fontSize: "17px",
-          fontWeight: "700",
-          color: "#374151",
-          marginTop: "8px",
-          marginBottom: "8px",
-        }}
-      >
-        고양시흰돌종합사회복지관
-      </div>
+      <div className="sheet" role="dialog" aria-modal="true">
+        <h2>{room.room}</h2>
+        <div className="sub">어떤 문제가 있었나요? 하나를 눌러 주세요.</div>
 
-      <h1
-        style={{
-          textAlign: "center",
-          fontSize: "clamp(24px, 5vw, 36px)",
-          marginBottom: "30px",
-        }}
-      >
-        🍱 도시락 배달 봉사
-      </h1>
+        <div className="reason-list">
+          {ISSUE_REASONS.map((r) => (
+            <button
+              key={r}
+              type="button"
+              aria-pressed={reason === r}
+              onClick={() => setReason(r)}
+            >
+              {reason === r ? "● " : "○ "}
+              {r}
+            </button>
+          ))}
+        </div>
 
-      <div
-        style={{
-          marginBottom: "16px",
-        }}
-      >
-        <button
-          type="button"
-          aria-expanded={isGuideOpen}
-          onClick={() => setIsGuideOpen((prev) => !prev)}
-          style={{
-            width: "100%",
-            minHeight: "52px",
-            border: "1px solid #9ca3af",
-            borderRadius: "10px",
-            backgroundColor: "#f9fafb",
-            color: "#111827",
-            fontSize: "18px",
-            fontWeight: "bold",
-            cursor: "pointer",
-          }}
-        >
-          {isGuideOpen ? "사용 안내 접기 ▲" : "사용 안내 보기 ▼"}
-        </button>
+        <label className="sheet-label" htmlFor="issue-note">
+          자세한 내용 (적지 않아도 됩니다)
+        </label>
+        <textarea
+          id="issue-note"
+          value={note}
+          placeholder="예: 두 번 눌렀는데 안 계심"
+          onChange={(e) => setNote(e.target.value)}
+          style={{ minHeight: 80 }}
+        />
 
-        {isGuideOpen && (
-          <div
-            style={{
-              border: "1px solid #cbd5e1",
-              borderRadius: "10px",
-              padding: "14px",
-              marginTop: "10px",
-              backgroundColor: "#f8fafc",
-              fontSize: "16px",
-              lineHeight: 1.7,
-              color: "#111827",
-            }}
-          >
-            {volunteerGuide.split("\n").map((line, index) => {
-              const isHeading =
-                line === "기본 사용 방법" ||
-                line === "버튼 안내";
-
-              return (
-                <div
-                  key={`${line}-${index}`}
-                  style={{
-                    minHeight: line ? "auto" : "10px",
-                    fontWeight: isHeading ? "bold" : "normal",
-                    marginTop:
-                      isHeading && index > 0
-                        ? "14px"
-                        : 0,
-                    marginBottom: isHeading ? "6px" : 0,
-                  }}
-                >
-                  {line}
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      <div
-        style={{
-          border: "1px solid orange",
-          borderRadius: "10px",
-          padding: "10px",
-          marginBottom: "20px",
-          whiteSpace: "pre-line",
-        }}
-      >
-        📢 공지 : {globalNotice}
-      </div>
-
-      {buildings
-        .filter(
-          (building) =>
-            !hiddenBuildings.includes(
-              building.replace("동", "")
-            )
-        )
-        .map((building) => (
+        <div className="sheet-actions">
           <button
-            key={building}
-            onClick={() => {
-
-              window.history.pushState(
-                { building },
-                ""
-              );
-
-              setSelectedBuilding(building);
-            }}
-            style={{
-              width: "100%",
-              height: "60px",
-              marginBottom: "10px",
-              fontSize: "22px",
-              borderRadius: "10px",
-              cursor: "pointer",
-            }}
+            type="button"
+            className="btn-primary-red"
+            disabled={!reason}
+            onClick={() =>
+              onSave({ issue: true, issueReason: reason, issueNote: note.trim() })
+            }
           >
-            {building}
+            {reason ? "문제 알리기" : "위에서 문제를 골라 주세요"}
           </button>
-        ))}
+          {room.issue && (
+            <button
+              type="button"
+              className="btn-outline-green"
+              onClick={() =>
+                onSave({ issue: false, issueReason: "", issueNote: "" })
+              }
+            >
+              문제 해결됨 (표시 지우기)
+            </button>
+          )}
+          <button type="button" className="btn-outline" onClick={onClose}>
+            닫기
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
