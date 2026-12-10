@@ -110,20 +110,14 @@ function App() {
 
   const hidden = useMemo(() => hiddenDoc.hidden || [], [hiddenDoc]);
 
-  const visibleIds = useMemo(() => {
-    const ids = (listDoc.list || []).filter(
-      (id) => !hidden.includes(id) && id !== ETC_ID
-    );
-    const etc = buildingDocs[ETC_ID];
-    if (
-      etc &&
-      !hidden.includes(ETC_ID) &&
-      getActiveRooms(etc.rooms).length > 0
-    ) {
-      ids.push(ETC_ID);
-    }
-    return ids;
-  }, [listDoc, hidden, buildingDocs]);
+  // 기타동은 봉사자가 가는 곳이 아니라서 봉사자 화면에는 보이지 않음 (관리자 현황판에서만 관리)
+  const visibleIds = useMemo(
+    () =>
+      (listDoc.list || []).filter(
+        (id) => !hidden.includes(id) && id !== ETC_ID
+      ),
+    [listDoc, hidden]
+  );
 
   function openBuilding(id) {
     window.history.pushState({ building: id }, "");

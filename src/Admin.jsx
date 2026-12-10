@@ -7,6 +7,7 @@ import RoomManager from "./admin/RoomManager";
 import SettingsTab from "./admin/SettingsTab";
 import RoomEditor from "./admin/RoomEditor";
 import RoomSearch from "./admin/RoomSearch";
+import PrintTab from "./admin/PrintTab";
 import "./admin/admin.css";
 
 const LOGIN_KEY = "dosirak-admin-ok";
@@ -15,6 +16,7 @@ const TABS = [
   ["board", "📊 현황판"],
   ["rooms", "🏢 동·호수 관리"],
   ["etc", "📦 기타동"],
+  ["print", "🖨 인쇄"],
   ["settings", "⚙ 설정"],
 ];
 
@@ -196,7 +198,7 @@ function Admin() {
     );
 
   return (
-    <div className={`a-page ${tab === "board" ? "wide" : ""}`}>
+    <div className={`a-page ${tab === "board" || tab === "print" ? "wide" : ""}`}>
       <header className="a-header">
         <h1>⚙ 관리자</h1>
         <nav className="a-tabs">
@@ -281,6 +283,10 @@ function Admin() {
           }
           showToast={showToast}
         />
+      )}
+
+      {!search.trim() && tab === "print" && (
+        <PrintTab ids={boardIds} buildingDocs={buildingDocs} />
       )}
 
       {!search.trim() && tab === "settings" && (
